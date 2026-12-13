@@ -45,11 +45,10 @@
   </div>
   <div id="status" role="status"></div>
   <p class="privacy">تُحلل حركة اليد داخل هذا الجهاز، ولا تُحفظ صورة أو مقطع للزائر.</p>
-  <footer>جميع الحقوق محفوظة 2026<br>أ. محمد بن عبدالعزيز العباد</footer>
+  <footer>جميع الحقوق محفوظة 2026<br>أ. محمد بن عبدالعزيز العباد 0563660366</footer>
 </main>
 
 <script type="module">
-import {GestureRecognizer,FilesetResolver} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm';
 
 // ضع هنا رابط Web App المنتهي بـ /exec بعد نشر Code.gs.
 const SCRIPT_URL='https://script.google.com/macros/s/AKfycbxyz7Ax9HNRK7aSzyfViixALbcpCCcsEZCC8cfo3-a8i-aV2iAFhGB6Q8MAmGobNob_/exec';
@@ -57,7 +56,7 @@ const STATION_NAME='المدخل الرئيسي';
 const MODEL_URL='https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
 
 const $=id=>document.getElementById(id),video=$('camera'),board=$('board');
-let recognizer=null,stream=null,facing='user',running=false,state='stopped',lastVideoTime=-1,loopGeneration=0;
+let GestureRecognizer=null,FilesetResolver=null,recognizer=null,recognizerPromise=null,stream=null,facing='user',running=false,state='stopped',lastVideoTime=-1,loopGeneration=0;
 let positiveFrames=0,releaseFrames=0,pendingRequest='',lastInference=0;
 
 function show(kind,title,detail=''){
@@ -80,20 +79,26 @@ function api(action,params={}){
 
 async function loadRecognizer(){
   if(recognizer)return;
-  $('status').textContent='جاري تحميل نظام التعرّف على حركة الإبهام…';
-  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
-  const options={baseOptions:{modelAssetPath:MODEL_URL,delegate:'GPU'},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.55,minHandPresenceConfidence:.55,minTrackingConfidence:.5,cannedGesturesClassifierOptions:{categoryAllowlist:['Thumb_Up'],maxResults:1,scoreThreshold:.72}};
-  try{recognizer=await GestureRecognizer.createFromOptions(vision,options)}catch{options.baseOptions.delegate='CPU';recognizer=await GestureRecognizer.createFromOptions(vision,options)}
+  if(recognizerPromise)return recognizerPromise;
+  recognizerPromise=(async()=>{
+    $('status').textContent='جاري تجهيز التعرّف السريع…';
+    ({GestureRecognizer,FilesetResolver}=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm'));
+    const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+    const options={baseOptions:{modelAssetPath:MODEL_URL,delegate:'GPU'},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.4,minHandPresenceConfidence:.4,minTrackingConfidence:.4,cannedGesturesClassifierOptions:{categoryAllowlist:['Thumb_Up'],maxResults:1,scoreThreshold:.55}};
+    try{recognizer=await GestureRecognizer.createFromOptions(vision,options)}catch{options.baseOptions.delegate='CPU';recognizer=await GestureRecognizer.createFromOptions(vision,options)}
+  })();
+  try{await recognizerPromise}finally{recognizerPromise=null}
 }
 
 async function startCamera(){
   running=false;const generation=++loopGeneration;
   $('start').disabled=true;show('camera','جاري تشغيل الكاميرا','اسمح باستخدام الكاميرا عند ظهور الطلب');
   try{
-    await loadRecognizer();
     if(stream)stream.getTracks().forEach(track=>track.stop());
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
-    video.srcObject=stream;await video.play();running=true;lastVideoTime=-1;$('flip').disabled=false;$('start').textContent='الكاميرا تعمل';
+    const cameraPromise=navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+    const modelPromise=loadRecognizer();
+    stream=await cameraPromise;video.srcObject=stream;await video.play();show('transparent','','');
+    await modelPromise;running=true;lastVideoTime=-1;$('flip').disabled=false;$('start').textContent='الكاميرا تعمل';
     arm();requestAnimationFrame(now=>loop(now,generation));$('status').textContent='';
   }catch(error){running=false;show('error','تعذر تشغيل الكاميرا',error.message||String(error));$('start').disabled=false;$('start').textContent='إعادة المحاولة'}
 }
@@ -102,31 +107,33 @@ function arm(){state='arming';positiveFrames=0;releaseFrames=0;$('next').disable
 
 function loop(now,generation){
   if(!running||generation!==loopGeneration)return;
-  if(video.readyState>=2&&video.currentTime!==lastVideoTime&&now-lastInference>=32){
+  if(recognizer&&video.readyState>=2&&video.currentTime!==lastVideoTime&&now-lastInference>=8){
     lastInference=now;lastVideoTime=video.currentTime;
     const result=recognizer.recognizeForVideo(video,performance.now());
     const gesture=result.gestures?.[0]?.[0];
-    const thumb=gesture?.categoryName==='Thumb_Up'&&gesture.score>=.72;
+    const thumb=gesture?.categoryName==='Thumb_Up'&&gesture.score>=.55;
     if(state==='arming'){
       releaseFrames=thumb?0:releaseFrames+1;
-      if(releaseFrames>=5){state='ready';show('transparent','','');$('status').textContent='ارفع الإبهام أمام الكاميرا لتسجيل الزيارة'}
+      if(releaseFrames>=2){state='ready';show('transparent','','');$('status').textContent='ارفع الإبهام أمام الكاميرا لتسجيل الزيارة'}
     }else if(state==='ready'){
       positiveFrames=thumb?positiveFrames+1:0;
-      if(positiveFrames>=3)void captureVisit();
+      if(positiveFrames>=1)void captureVisit();
     }
   }
   requestAnimationFrame(next=>loop(next,generation))
 }
 
 async function captureVisit(){
-  if(state!=='ready')return;state='saving';positiveFrames=0;pendingRequest=crypto.randomUUID().replaceAll('-','');show('saving','تم اكتشاف الإبهام','جاري تسجيل الزيارة…');$('status').textContent='';
+  if(state!=='ready')return;state='saving';positiveFrames=0;pendingRequest=crypto.randomUUID().replaceAll('-','');
+  const optimisticTotal=(Number($('total').textContent)||0)+1;$('total').textContent=String(optimisticTotal);
+  show('success flash','شكرًا لزيارتك','تم تسجيل الزيارة رقم '+optimisticTotal);successTone();$('status').textContent='';
   await savePendingVisit()
 }
 
 async function savePendingVisit(){
   try{
     const data=await api('record',{station:STATION_NAME,request:pendingRequest});
-    $('total').textContent=String(data.total);state='done';show('success flash','شكرًا لزيارتك','تم تسجيل الزيارة رقم '+data.total);successTone();$('next').disabled=false;$('next').textContent='استعداد للزائر التالي'
+    $('total').textContent=String(data.total);state='done';$('next').disabled=false;$('next').textContent='استعداد للزائر التالي'
   }catch(error){state='error';show('error','تعذر حفظ الزيارة',error.message);$('next').disabled=false;$('next').textContent='إعادة الحفظ'}
 }
 
@@ -138,6 +145,7 @@ $('start').onclick=startCamera;
 $('next').onclick=()=>state==='error'?savePendingVisit():arm();
 $('flip').onclick=async()=>{facing=facing==='user'?'environment':'user';await startCamera()};
 window.addEventListener('pagehide',()=>stream?.getTracks().forEach(track=>track.stop()));
+void loadRecognizer().then(()=>{if(state==='stopped')$('status').textContent='نظام القراءة جاهز'}).catch(()=>{if(state==='stopped')$('status').textContent='سيتم تجهيز القراءة عند تشغيل الكاميرا'});
 api('stats').then(data=>$('total').textContent=String(data.total)).catch(()=>{});
 </script>
 </body>
