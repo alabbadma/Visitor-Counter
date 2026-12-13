@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>عداد زوار المعرض</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root{--green:#16813d;--deep:#075261;--blue:#1458af;--orange:#f39c3d;--red:#bd2632;--line:#bfd1ce}
+    *{box-sizing:border-box}body{margin:0;background:#f4f7f6;color:#123f47;font-family:Cairo,Tahoma,Arial,sans-serif}
+    main{width:min(920px,calc(100% - 24px));margin:20px auto;background:#fff;border:1px solid #9cb7b7;border-radius:20px;padding:18px clamp(12px,3vw,28px);box-shadow:0 3px 14px #173c4210}
+    header{display:flex;justify-content:space-between;align-items:center;gap:15px;border-bottom:3px solid #f0a64b;padding:8px 0 14px;margin-bottom:14px}
+    h1{font-size:clamp(23px,4vw,34px);margin:0}.counter{text-align:center;background:#eef6f3;border-radius:12px;padding:8px 16px;min-width:135px}.counter b{display:block;font-size:30px;color:var(--deep)}.counter span{font-size:12px}
+    .clock{display:flex;gap:10px;justify-content:center;margin:8px 0 12px;flex-wrap:wrap}.clock span{background:#f3f7f6;border-radius:8px;padding:6px 12px;font-size:13px}
+    .stage{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:17px;background:#edf3f1;border:1px solid #d5e0de}
+    video,#board{position:absolute;inset:0;width:100%;height:100%}video{object-fit:cover;transform:scaleX(-1)}
+    #board{display:grid;place-content:center;text-align:center;color:#fff;padding:28px;z-index:2;transition:background .2s}
+    #board strong{font-size:clamp(28px,6vw,54px);line-height:1.5}#board span{font-size:clamp(15px,2.6vw,22px);margin-top:8px}
+    #board.camera{background:#075261e6}#board.ready{background:#1458afdf}#board.saving{background:#f39c3de8}#board.success{background:#16813df2}#board.error{background:#bd2632ef}
+    #board.transparent{background:transparent;pointer-events:none}#board.transparent strong,#board.transparent span{display:none}
+    .flash{animation:flash .18s linear 8}@keyframes flash{0%,100%{filter:brightness(1)}50%{filter:brightness(2.15)}}
+    .controls{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:11px}button{font:600 15px Cairo,Tahoma,Arial,sans-serif;color:#fff;border:0;border-radius:11px;padding:12px;cursor:pointer;box-shadow:0 2px 5px #173c4220}button:disabled{opacity:.45;cursor:not-allowed}#start{background:var(--green)}#next{background:var(--deep)}#flip{background:var(--blue)}
+    #status{text-align:center;min-height:28px;margin:9px 0 0;font-size:13px;color:#526a6e}.privacy{text-align:center;font-size:12px;color:#64777a;margin:4px 0 0}
+    footer{text-align:center;color:#456269;font-size:12px;padding:20px 5px 3px}
+    @media(max-width:640px){main{margin:8px auto;padding:13px 10px;border-radius:16px}.controls{grid-template-columns:1fr 1fr}.controls #start{grid-column:1/-1}.stage{aspect-ratio:4/3}header{align-items:flex-start}.counter{min-width:105px;padding:7px}.counter b{font-size:25px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1 id="title">عداد زوار المعرض</h1><div>ارفع إبهامك لتسجيل زيارتك 👍</div></div>
+    <div class="counter"><b id="total">0</b><span>إجمالي الزوار</span></div>
+  </header>
+  <div class="clock"><span id="date"></span><span id="time"></span></div>
+  <section class="stage">
+    <video id="camera" muted playsinline autoplay></video>
+    <div id="board" class="camera"><strong>جاهز للتشغيل</strong><span>اضغط تشغيل الكاميرا</span></div>
+  </section>
+  <div class="controls">
+    <button id="start">تشغيل الكاميرا</button>
+    <button id="next" disabled>استعداد للزائر التالي</button>
+    <button id="flip" disabled>تبديل الكاميرا</button>
+  </div>
+  <div id="status" role="status"></div>
+  <p class="privacy">تُحلل حركة اليد داخل هذا الجهاز، ولا تُحفظ صورة أو مقطع للزائر.</p>
+  <footer>جميع الحقوق محفوظة 2026<br>أ. محمد بن عبدالعزيز العباد</footer>
+</main>
+
+<script type="module">
+import {GestureRecognizer,FilesetResolver} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/+esm';
+
+// ضع هنا رابط Web App المنتهي بـ /exec بعد نشر Code.gs.
+const SCRIPT_URL='https://script.google.com/macros/s/AKfycbxyz7Ax9HNRK7aSzyfViixALbcpCCcsEZCC8cfo3-a8i-aV2iAFhGB6Q8MAmGobNob_/exec';
+const STATION_NAME='المدخل الرئيسي';
+const MODEL_URL='https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
+
+const $=id=>document.getElementById(id),video=$('camera'),board=$('board');
+let recognizer=null,stream=null,facing='user',running=false,state='stopped',lastVideoTime=-1,loopGeneration=0;
+let positiveFrames=0,releaseFrames=0,pendingRequest='',lastInference=0;
+
+function show(kind,title,detail=''){
+  board.className=kind;board.querySelector('strong').textContent=title;board.querySelector('span').textContent=detail;
+}
+function clock(){const now=new Date();$('date').textContent=now.toLocaleDateString('ar-SA-u-ca-gregory-nu-latn');$('time').textContent=now.toLocaleTimeString('ar-SA-u-nu-latn')}
+clock();setInterval(clock,1000);
+
+function api(action,params={}){
+  if(!/^https:\/\/script\.google\.com\/.+\/exec(?:\?.*)?$/.test(SCRIPT_URL))return Promise.reject(Error('ضع رابط Google Apps Script داخل index.html أولًا'));
+  return new Promise((resolve,reject)=>{
+    const callback='visitorCallback_'+Date.now()+'_'+Math.random().toString(36).slice(2);
+    const script=document.createElement('script');const timeout=setTimeout(()=>finish(Error('انتهت مهلة الاتصال')),15000);
+    function finish(error,data){clearTimeout(timeout);delete window[callback];script.remove();error?reject(error):resolve(data)}
+    window[callback]=data=>data?.ok?finish(null,data):finish(Error(data?.error||'تعذر الاتصال'));
+    const url=new URL(SCRIPT_URL);url.searchParams.set('action',action);url.searchParams.set('callback',callback);
+    Object.entries(params).forEach(([key,value])=>url.searchParams.set(key,value));script.onerror=()=>finish(Error('تعذر الاتصال بملف الزوار'));script.src=url;document.head.append(script)
+  })
+}
+
+async function loadRecognizer(){
+  if(recognizer)return;
+  $('status').textContent='جاري تحميل نظام التعرّف على حركة الإبهام…';
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+  const options={baseOptions:{modelAssetPath:MODEL_URL,delegate:'GPU'},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.55,minHandPresenceConfidence:.55,minTrackingConfidence:.5,cannedGesturesClassifierOptions:{categoryAllowlist:['Thumb_Up'],maxResults:1,scoreThreshold:.72}};
+  try{recognizer=await GestureRecognizer.createFromOptions(vision,options)}catch{options.baseOptions.delegate='CPU';recognizer=await GestureRecognizer.createFromOptions(vision,options)}
+}
+
+async function startCamera(){
+  running=false;const generation=++loopGeneration;
+  $('start').disabled=true;show('camera','جاري تشغيل الكاميرا','اسمح باستخدام الكاميرا عند ظهور الطلب');
+  try{
+    await loadRecognizer();
+    if(stream)stream.getTracks().forEach(track=>track.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+    video.srcObject=stream;await video.play();running=true;lastVideoTime=-1;$('flip').disabled=false;$('start').textContent='الكاميرا تعمل';
+    arm();requestAnimationFrame(now=>loop(now,generation));$('status').textContent='';
+  }catch(error){running=false;show('error','تعذر تشغيل الكاميرا',error.message||String(error));$('start').disabled=false;$('start').textContent='إعادة المحاولة'}
+}
+
+function arm(){state='arming';positiveFrames=0;releaseFrames=0;$('next').disabled=true;show('ready','استعداد للزائر التالي','أبعد اليد لحظة، ثم ارفع الإبهام')}
+
+function loop(now,generation){
+  if(!running||generation!==loopGeneration)return;
+  if(video.readyState>=2&&video.currentTime!==lastVideoTime&&now-lastInference>=32){
+    lastInference=now;lastVideoTime=video.currentTime;
+    const result=recognizer.recognizeForVideo(video,performance.now());
+    const gesture=result.gestures?.[0]?.[0];
+    const thumb=gesture?.categoryName==='Thumb_Up'&&gesture.score>=.72;
+    if(state==='arming'){
+      releaseFrames=thumb?0:releaseFrames+1;
+      if(releaseFrames>=5){state='ready';show('transparent','','');$('status').textContent='ارفع الإبهام أمام الكاميرا لتسجيل الزيارة'}
+    }else if(state==='ready'){
+      positiveFrames=thumb?positiveFrames+1:0;
+      if(positiveFrames>=3)void captureVisit();
+    }
+  }
+  requestAnimationFrame(next=>loop(next,generation))
+}
+
+async function captureVisit(){
+  if(state!=='ready')return;state='saving';positiveFrames=0;pendingRequest=crypto.randomUUID().replaceAll('-','');show('saving','تم اكتشاف الإبهام','جاري تسجيل الزيارة…');$('status').textContent='';
+  await savePendingVisit()
+}
+
+async function savePendingVisit(){
+  try{
+    const data=await api('record',{station:STATION_NAME,request:pendingRequest});
+    $('total').textContent=String(data.total);state='done';show('success flash','شكرًا لزيارتك','تم تسجيل الزيارة رقم '+data.total);successTone();$('next').disabled=false;$('next').textContent='استعداد للزائر التالي'
+  }catch(error){state='error';show('error','تعذر حفظ الزيارة',error.message);$('next').disabled=false;$('next').textContent='إعادة الحفظ'}
+}
+
+function successTone(){
+  try{const ctx=new (window.AudioContext||window.webkitAudioContext)(),gain=ctx.createGain(),osc=ctx.createOscillator();osc.frequency.setValueAtTime(660,ctx.currentTime);osc.frequency.exponentialRampToValueAtTime(990,ctx.currentTime+.18);gain.gain.setValueAtTime(.18,ctx.currentTime);gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.32);osc.connect(gain).connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.32)}catch{}
+}
+
+$('start').onclick=startCamera;
+$('next').onclick=()=>state==='error'?savePendingVisit():arm();
+$('flip').onclick=async()=>{facing=facing==='user'?'environment':'user';await startCamera()};
+window.addEventListener('pagehide',()=>stream?.getTracks().forEach(track=>track.stop()));
+api('stats').then(data=>$('total').textContent=String(data.total)).catch(()=>{});
+</script>
+</body>
+</html>
+
